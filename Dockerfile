@@ -60,7 +60,6 @@ RUN mkdir -p /etc/apt/keyrings && \
 ENV APP_DATA_DIR=/app/data \
     BD_INPUT_DIR=/bd_input \
     REMUX_OUTPUT_DIR=/remux \
-    REMUX_TMP_DIR=/remux_tmp \
     MAKEMKV_EXPIRE_DATE=2027-04-03 \
     LISTEN_ADDR=:8080 \
     LANG=C.UTF-8 \
@@ -74,6 +73,7 @@ COPY docker/makemkv/bin/makemkv-update-beta-key /opt/makemkv/bin/makemkv-update-
 COPY docker/makemkv/bin/makemkv-set-key /opt/makemkv/bin/makemkv-set-key
 COPY docker/makemkv/defaults/settings.conf /defaults/settings.conf
 COPY docker/makemkv/defaults/nocore.mmcp.xml /defaults/nocore.mmcp.xml
+COPY docker/makemkv/defaults/guiserver-direct.mmcp.xml /defaults/guiserver-direct.mmcp.xml
 COPY docker/cron.d/makemkv-beta-key /etc/cron.d/makemkv-beta-key
 COPY docker/entrypoint.sh /usr/local/bin/docker-entrypoint.sh
 
