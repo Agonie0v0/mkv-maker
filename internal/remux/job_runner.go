@@ -389,7 +389,7 @@ func (r *JobRunner) defaultRunMakeMKVDirect(
 		return guiserver.ApplyResult{}, fmt.Errorf("enable makemkv expert mode: %w", err)
 	}
 
-	selectDirectProfile(ctx, client, emitLogLine)
+	selectDirectProfile(ctx, client, emitLogLine, false)
 	if err := ctx.Err(); err != nil {
 		return guiserver.ApplyResult{}, err
 	}
@@ -398,7 +398,7 @@ func (r *JobRunner) defaultRunMakeMKVDirect(
 		return guiserver.ApplyResult{}, fmt.Errorf("open source %q: %w", openPath, err)
 	}
 
-	selectDirectProfile(ctx, client, emitLogLine)
+	selectDirectProfile(ctx, client, emitLogLine, true)
 	if err := ctx.Err(); err != nil {
 		return guiserver.ApplyResult{}, err
 	}
@@ -438,10 +438,10 @@ func (r *JobRunner) defaultRunMakeMKVDirect(
 	return applyResult, nil
 }
 
-func selectDirectProfile(ctx context.Context, client *guiserver.Client, logWarning func(string)) {
+func selectDirectProfile(ctx context.Context, client *guiserver.Client, logWarning func(string), warnIfMissing bool) {
 	profiles, current, err := client.ListProfiles(ctx)
 	if err != nil {
-		if logWarning != nil {
+		if warnIfMissing && logWarning != nil {
 			logWarning(fmt.Sprintf("warning: could not list MakeMKV profiles: %v; using active profile", err))
 		}
 		return
@@ -459,7 +459,7 @@ func selectDirectProfile(ctx context.Context, client *guiserver.Client, logWarni
 			}
 		}
 	}
-	if logWarning != nil {
+	if warnIfMissing && logWarning != nil {
 		logWarning(fmt.Sprintf("warning: could not select MakeMKV profile \"MKV Maker Direct\" or \"Keep All But No Core\" (available=%v); using active profile", profiles))
 	}
 }

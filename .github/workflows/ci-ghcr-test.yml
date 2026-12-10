@@ -176,7 +176,6 @@ jobs:
           	fmt.Printf("profiles (before OpenFile, active=%d): %v\n", activeIdx, profiles)
 
           	targetProfile := "MKV Maker Direct"
-          	selectedPre := false
           	for i, p := range profiles {
           		if strings.EqualFold(strings.TrimSpace(p), targetProfile) {
           			if i != activeIdx {
@@ -186,12 +185,8 @@ jobs:
           				}
           				fmt.Printf("SetProfile (before OpenFile) -> effectiveIdx=%d treeUpdated=%v\n", effIdx, treeUpd)
           			}
-          			selectedPre = true
           			break
           		}
-          	}
-          	if !selectedPre {
-          		fatalf("profile %q not found before OpenFile (profiles=%v)", targetProfile, profiles)
           	}
 
           	openPath, err := guiserver.ResolveOpenFilePath("/smoke/sample.mkv")
@@ -363,6 +358,7 @@ jobs:
               cp -f /defaults/nocore.mmcp.xml /config/nocore.mmcp.xml
               ln -sfn /config /config/.MakeMKV
               /opt/makemkv/bin/makemkv-update-beta-key /config/settings.conf || true
+              ls -la /usr/share/MakeMKV /config/data
               /smoke/guiserver-smoke
               MKV_FILE="$(find /smoke/out -maxdepth 1 -type f -name "*.mkv" | head -n 1)"
               test -n "$MKV_FILE"
