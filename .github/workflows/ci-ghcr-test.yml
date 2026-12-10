@@ -128,11 +128,23 @@ jobs:
           	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
           	defer cancel()
 
+          	binPath := strings.TrimSpace(os.Getenv("SMOKE_MAKEMKV_BIN"))
+          	if binPath == "" {
+          		binPath = "/opt/makemkv/bin/makemkvcon"
+          	}
+          	sourcePath := strings.TrimSpace(os.Getenv("SMOKE_SOURCE_PATH"))
+          	if sourcePath == "" {
+          		sourcePath = "/smoke/sample.iso"
+          	}
+
           	client, err := guiserver.Open(ctx, guiserver.Config{
-          		Binary:  "/opt/makemkv/bin/makemkvcon",
+          		Binary:  binPath,
           		HomeDir: "/config",
           		OnLog: func(line string) {
           			fmt.Printf("[guiserver] %s\n", strings.TrimSpace(line))
+          		},
+          		OnTrace: func(line string) {
+          			fmt.Printf("[trace] %s\n", line)
           		},
           		OnProgress: func(cur, total int) {
           			if total > 0 && cur == total {
@@ -144,6 +156,11 @@ jobs:
           		fatalf("guiserver.Open: %v", err)
           	}
           	defer client.Close()
+
+          	if err := client.UpdateAvailableDrives(ctx, 0); err != nil {
+          		fatalf("UpdateAvailableDrives: %v", err)
+          	}
+          	fmt.Printf("drives count=%d\n", len(client.Drives()))
 
           	for _, kv := range []struct {
           		name string
@@ -189,7 +206,7 @@ jobs:
           		}
           	}
 
-          	openPath, err := guiserver.ResolveOpenFilePath("/smoke/sample.iso")
+          	openPath, err := guiserver.ResolveOpenFilePath(sourcePath)
           	if err != nil {
           		fatalf("ResolveOpenFilePath: %v", err)
           	}
@@ -365,42 +382,96 @@ jobs:
           rm -rf /tmp/smoke-data/dvd /tmp/smoke-data/sample.iso
           VIDEO_FORMAT=NTSC dvdauthor -o /tmp/smoke-data/dvd -x /tmp/smoke-data/dvdauthor.xml
           genisoimage -dvd-video -V "SMOKEDISC" -o /tmp/smoke-data/sample.iso /tmp/smoke-data/dvd
-          rm -rf /tmp/smoke-data/dvd /tmp/smoke-data/title.mpg /tmp/smoke-data/dvdauthor.xml
+          rm -rf /tmp/smoke-data/title.mpg /tmp/smoke-data/dvdauthor.xml
 
       - name: 🔬 Run real MakeMKV 2.1.0 guiserver smoke test inside container
         run: |
           set -euo pipefail
-          docker run --rm --entrypoint /bin/sh \
+          cat <<'EOF' > /tmp/smoke-data/run-smoke.sh
+          #!/bin/sh
+          set -eu
+          mkdir -p /config/data /smoke/out
+          cp /defaults/settings.conf /config/settings.conf
+          printf 'dvd_MinimumTitleLength = "0"\napp_ShowDebug = "1"\n' >> /config/settings.conf
+          cp -f /defaults/guiserver-direct.mmcp.xml /config/data/guiserver-direct.mmcp.xml
+          cp -f /defaults/nocore.mmcp.xml /config/nocore.mmcp.xml
+          ln -sfn /config /config/.MakeMKV
+          /opt/makemkv/bin/makemkv-update-beta-key /config/settings.conf || true
+          ls -la /usr/share/MakeMKV /config/data
+
+          echo "=== CLI baseline check ==="
+          HOME=/config /opt/makemkv/bin/makemkvcon --debug=/smoke/cli-debug.log info iso:/smoke/sample.iso --robot || echo "CLI_EXIT=$?"
+          if [ -f /smoke/cli-debug.log ]; then
+            echo "=== cli-debug.log ==="
+            tail -n 60 /smoke/cli-debug.log
+          fi
+
+          rm -f /config/MakeMKV_log*.txt /root/.MakeMKV/MakeMKV_log*.txt /smoke/out/*.mkv
+
+          echo "=== guiserver smoke ==="
+          if ! /smoke/guiserver-smoke; then
+            echo "=== MakeMKV logs after guiserver failure ==="
+            for f in /config/MakeMKV_log*.txt /root/.MakeMKV/MakeMKV_log*.txt /smoke/MakeMKV_log*.txt; do
+              [ -f "$f" ] && { echo "--- $f ---"; tail -n 80 "$f"; }
+            done
+            exit 1
+          fi
+
+          MKV_FILE="$(find /smoke/out -maxdepth 1 -type f -name '*.mkv' | head -n 1)"
+          test -n "$MKV_FILE"
+          echo "=== mkvmerge -J $MKV_FILE ==="
+          mkvmerge -J "$MKV_FILE"
+          EOF
+
+          cat <<'DIAG_EOF' > /tmp/smoke-data/diag-smoke.sh
+          #!/bin/sh
+          set -eu
+          mkdir -p /config/data /smoke/out
+          cp /defaults/settings.conf /config/settings.conf
+          printf 'dvd_MinimumTitleLength = "0"\napp_ShowDebug = "1"\n' >> /config/settings.conf
+          cp -f /defaults/guiserver-direct.mmcp.xml /config/data/guiserver-direct.mmcp.xml
+          cp -f /defaults/nocore.mmcp.xml /config/nocore.mmcp.xml
+          ln -sfn /config /config/.MakeMKV
+          /opt/makemkv/bin/makemkv-update-beta-key /config/settings.conf || true
+
+          apt-get update -qq && apt-get install -y -qq --no-install-recommends strace
+
+          cat <<'WR' > /smoke/makemkvcon-strace
+          #!/bin/sh
+          exec strace -f -s 160 -o /smoke/strace.log /opt/makemkv/bin/makemkvcon "$@"
+          WR
+          chmod +x /smoke/makemkvcon-strace
+
+          rm -f /config/MakeMKV_log*.txt /root/.MakeMKV/MakeMKV_log*.txt /smoke/strace.log /smoke/out/*.mkv
+          echo "=== strace guiserver-smoke (/smoke/sample.iso) ==="
+          SMOKE_MAKEMKV_BIN=/smoke/makemkvcon-strace /smoke/guiserver-smoke || true
+          if [ -f /smoke/strace.log ]; then
+            echo "=== strace key events ==="
+            grep -nE 'SIGSEGV|mmgplsrv|execve|sample\.iso' /smoke/strace.log | tail -n 60 || true
+            echo "=== strace tail ==="
+            tail -n 80 /smoke/strace.log
+          fi
+          for f in /config/MakeMKV_log*.txt /root/.MakeMKV/MakeMKV_log*.txt; do
+            [ -f "$f" ] && { echo "--- diag $f ---"; tail -n 80 "$f"; }
+          done
+
+          rm -f /config/MakeMKV_log*.txt /root/.MakeMKV/MakeMKV_log*.txt /smoke/out/*.mkv
+          echo "=== VIDEO_TS.IFO comparison (/smoke/dvd/VIDEO_TS/VIDEO_TS.IFO) ==="
+          SMOKE_SOURCE_PATH=/smoke/dvd/VIDEO_TS/VIDEO_TS.IFO /smoke/guiserver-smoke || true
+          DIAG_EOF
+
+          chmod +x /tmp/smoke-data/run-smoke.sh /tmp/smoke-data/diag-smoke.sh
+
+          if ! docker run --rm --entrypoint /bin/sh \
             -v /tmp/smoke-data:/smoke:rw \
-            mkv-remux-web:ci-smoke -c '
-              set -eu
-              mkdir -p /config/data
-              cp /defaults/settings.conf /config/settings.conf
-              printf "%s\n" "dvd_MinimumTitleLength = \"0\"" >> /config/settings.conf
-              cp -f /defaults/guiserver-direct.mmcp.xml /config/data/guiserver-direct.mmcp.xml
-              cp -f /defaults/nocore.mmcp.xml /config/nocore.mmcp.xml
-              ln -sfn /config /config/.MakeMKV
-              /opt/makemkv/bin/makemkv-update-beta-key /config/settings.conf || true
-              ls -la /usr/share/MakeMKV /config/data
-              echo "=== CLI baseline check ==="
-              HOME=/config /opt/makemkv/bin/makemkvcon --debug=/smoke/cli-debug.log info iso:/smoke/sample.iso --robot || echo "CLI_EXIT=$?"
-              if [ -f /smoke/cli-debug.log ]; then
-                echo "=== cli-debug.log ==="
-                tail -n 60 /smoke/cli-debug.log
-              fi
-              echo "=== guiserver smoke ==="
-              if ! /smoke/guiserver-smoke; then
-                echo "=== MakeMKV logs after failure ==="
-                for f in /config/MakeMKV_log*.txt /root/.MakeMKV/MakeMKV_log*.txt /smoke/MakeMKV_log*.txt; do
-                  [ -f "$f" ] && { echo "--- $f ---"; tail -n 80 "$f"; }
-                done
-                exit 1
-              fi
-              MKV_FILE="$(find /smoke/out -maxdepth 1 -type f -name "*.mkv" | head -n 1)"
-              test -n "$MKV_FILE"
-              echo "=== mkvmerge -J $MKV_FILE ==="
-              mkvmerge -J "$MKV_FILE"
-            '
+            mkv-remux-web:ci-smoke /smoke/run-smoke.sh; then
+            echo "=== Failure diagnostics (strace + VIDEO_TS.IFO comparison) ==="
+            docker run --rm --entrypoint /bin/sh \
+              --cap-add=SYS_PTRACE --security-opt seccomp=unconfined \
+              -v /tmp/smoke-data:/smoke:rw \
+              mkv-remux-web:ci-smoke /smoke/diag-smoke.sh || true
+            exit 1
+          fi
 
       - name: 🚀 Push Docker image to GHCR
         uses: docker/build-push-action@v7

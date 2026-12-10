@@ -385,6 +385,10 @@ func (r *JobRunner) defaultRunMakeMKVDirect(
 		_ = client.Close()
 	}()
 
+	if err := client.UpdateAvailableDrives(ctx, 0); err != nil {
+		return guiserver.ApplyResult{}, fmt.Errorf("initialize makemkv drives: %w", err)
+	}
+
 	if err := client.SetSettingInt(ctx, guiserver.SettingAppExpertMode, 1); err != nil {
 		return guiserver.ApplyResult{}, fmt.Errorf("enable makemkv expert mode: %w", err)
 	}

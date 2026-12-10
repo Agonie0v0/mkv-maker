@@ -39,6 +39,7 @@ type Config struct {
 	OnLog          func(string)
 	OnProgress     func(current, total int)
 	OnConfirm      func(code, flags uint32, text string) uint32
+	OnTrace        func(string)
 }
 
 // DriveInfo holds the latest drive slot status reported via apBackUpdateDrive.
@@ -437,6 +438,9 @@ func (c *Client) ExecCmd(ctx context.Context, cmd uint8, args []uint32, data []b
 		if err := ctx.Err(); err != nil {
 			return nil, nil, err
 		}
+		if c.cfg.OnTrace != nil {
+			c.cfg.OnTrace(fmt.Sprintf("TX cmd=%d args=%v dataLen=%d", outCmd, outArgs, len(outData)))
+		}
 		if err := SendCmd(c.stdin, outCmd, outArgs, outData); err != nil {
 			c.markShutdown()
 			return nil, nil, c.decorateRuntimeError(err)
@@ -446,6 +450,9 @@ func (c *Client) ExecCmd(ctx context.Context, cmd uint8, args []uint32, data []b
 		if err != nil {
 			c.markShutdown()
 			return nil, nil, c.decorateRuntimeError(err)
+		}
+		if c.cfg.OnTrace != nil {
+			c.cfg.OnTrace(fmt.Sprintf("RX cmd=%d args=%v dataLen=%d", inCmd, inArgs, len(inData)))
 		}
 
 		switch inCmd {
@@ -964,6 +971,32 @@ func (c *Client) SelectProfileByName(ctx context.Context, name string) (effectiv
 	return c.SetProfile(ctx, matched)
 }
 
+// UpdateAvailableDrives refreshes drive slots via apCallUpdateAvailableDrives (17)
+// and pumps OnIdle if the backend enters job mode.
+func (c *Client) UpdateAvailableDrives(ctx context.Context, flags uint32) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+
+	c.resetJobState()
+	retArgs, _, err := c.ExecCmd(ctx, CmdCallUpdateAvailableDrives, []uint32{flags}, nil)
+	if err != nil {
+		return err
+	}
+	if argAt(retArgs, 0) == 0 {
+		return fmt.Errorf("apCallUpdateAvailableDrives(flags=%d) failed", flags)
+	}
+	if !c.hasLeftJobMode() {
+		if _, _, err := c.ExecCmd(ctx, CmdCallOnIdle, nil, nil); err != nil {
+			return err
+		}
+	}
+	if c.isInJobMode() && !c.hasLeftJobMode() {
+		return c.pumpUntilLeaveJobMode(ctx)
+	}
+	return nil
+}
+
 // OpenFile opens a raw disc/image entry path via apCallOpenFile (18) and pumps OnIdle
 // until apBackLeaveJobMode is received.
 func (c *Client) OpenFile(ctx context.Context, path string, flags uint32) error {
@@ -1237,6 +1270,13 @@ func (c *Client) hasLeftJobMode() bool {
 	left := c.leaveJobSeen
 	c.stateMu.Unlock()
 	return left
+}
+
+func (c *Client) isInJobMode() bool {
+	c.stateMu.Lock()
+	inJob := c.inJobMode
+	c.stateMu.Unlock()
+	return inJob
 }
 
 func (c *Client) clearTreeUpdated() {

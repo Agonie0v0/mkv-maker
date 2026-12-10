@@ -156,6 +156,14 @@ func runFakeGuiserverHelper(args []string) int {
 			}
 			_ = SendCmd(os.Stdout, CmdReturn, []uint32{uint32(currentProfile)}, nil)
 
+		case CmdCallUpdateAvailableDrives:
+			jobPhase = "drives"
+			idleStep = 0
+			if !roundTripCallback(CmdBackEnterJobMode, []uint32{0}, nil, scratch) {
+				return 6
+			}
+			_ = SendCmd(os.Stdout, CmdReturn, []uint32{1}, nil)
+
 		case CmdCallOpenFile:
 			discOpened = true
 			jobPhase = "open"
@@ -189,6 +197,12 @@ func runFakeGuiserverHelper(args []string) int {
 
 		case CmdCallOnIdle:
 			switch jobPhase {
+			case "drives":
+				if !roundTripCallback(CmdBackUpdateDrive, []uint32{0, 0, DriveStateNoDrive, 0, 0}, nil, scratch) ||
+					!roundTripCallback(CmdBackLeaveJobMode, nil, nil, scratch) {
+					return 6
+				}
+				jobPhase = ""
 			case "open":
 				idleStep++
 				if idleStep == 1 {
@@ -748,5 +762,45 @@ func TestPipeClientProtocolDetails(t *testing.T) {
 
 	if !strings.Contains(strings.Join(logged, "\n"), "Ask?") {
 		t.Fatalf("expected dialog text in OnLog, got %v", logged)
+	}
+}
+
+func TestClientUpdateAvailableDrives(t *testing.T) {
+	t.Setenv("GO_WANT_GUISERVER_HELPER", "1")
+	t.Setenv("GO_GUISERVER_SCENARIO", "full_session")
+
+	var mu sync.Mutex
+	var traces []string
+	client, err := Open(context.Background(), Config{
+		Binary:       os.Args[0],
+		IdleInterval: 5 * time.Millisecond,
+		OnTrace: func(s string) {
+			mu.Lock()
+			traces = append(traces, s)
+			mu.Unlock()
+		},
+	})
+	if err != nil {
+		t.Fatalf("Open error: %v", err)
+	}
+	defer client.Close()
+
+	if err := client.UpdateAvailableDrives(context.Background(), 0); err != nil {
+		t.Fatalf("UpdateAvailableDrives error: %v", err)
+	}
+
+	drives := client.Drives()
+	drive, ok := drives[0]
+	if !ok {
+		t.Fatalf("expected drive[0] update, got %+v", drives)
+	}
+	if drive.State != DriveStateNoDrive {
+		t.Fatalf("drive[0].State = %d, want %d", drive.State, DriveStateNoDrive)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(traces) == 0 {
+		t.Fatal("expected OnTrace callbacks to be recorded")
 	}
 }

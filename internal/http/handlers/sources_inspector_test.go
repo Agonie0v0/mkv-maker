@@ -139,6 +139,9 @@ func runInspectorGuiserverHelper(args []string) int {
 		case guiserver.CmdCallGetInterfaceLanguageData:
 			_ = guiserver.SendCmd(os.Stdout, guiserver.CmdReturn, []uint32{4096, uint32(len(langBlob))}, langBlob)
 
+		case guiserver.CmdCallUpdateAvailableDrives:
+			_ = guiserver.SendCmd(os.Stdout, guiserver.CmdReturn, []uint32{1}, nil)
+
 		case guiserver.CmdCallSetSettingInt:
 			if helperArgAt(inArgs, 0) == guiserver.SettingAppExpertMode {
 				rec.ExpertMode = int32(helperArgAt(inArgs, 1))

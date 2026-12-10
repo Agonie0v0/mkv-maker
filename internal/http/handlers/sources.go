@@ -566,6 +566,9 @@ func (i MakeMKVPlaylistInspector) Inspect(ctx context.Context, sourcePath, playl
 	}
 	defer client.Close()
 
+	if err := client.UpdateAvailableDrives(ctx, 0); err != nil {
+		return MakeMKVInspection{}, fmt.Errorf("initialize makemkv drives: %w", err)
+	}
 	if err := client.SetSettingInt(ctx, guiserver.SettingAppExpertMode, 1); err != nil {
 		return MakeMKVInspection{}, fmt.Errorf("enable makemkv expert mode: %w", err)
 	}
