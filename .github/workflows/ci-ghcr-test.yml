@@ -1,0 +1,347 @@
+name: 🧪 CI Test, Container Smoke & Push to GHCR
+
+on:
+  workflow_dispatch:
+    inputs:
+      platforms:
+        description: Target platforms for GHCR push (e.g. linux/amd64 or linux/amd64,linux/arm64)
+        required: false
+        default: linux/amd64
+
+permissions:
+  contents: read
+  packages: write
+
+env:
+  IMAGE_NAME: mkv-remux-web
+
+jobs:
+  unit-tests:
+    name: Go & Web Tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: 🚚 Check out repository
+        uses: actions/checkout@v6
+
+      - name: 🐹 Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: 🔍 Run go vet and full Go test suite
+        run: |
+          go vet ./...
+          go test -count=1 -v ./...
+
+      - name: 🟢 Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: 'npm'
+          cache-dependency-path: web/package-lock.json
+
+      - name: 🧪 Run web tests and build
+        run: |
+          cd web
+          npm ci
+          npm test -- --run
+          npm run build
+
+  build-smoke-push:
+    name: Build Image, Smoke Test MakeMKV 2.1.0 & Push GHCR
+    runs-on: ubuntu-latest
+    steps:
+      - name: 🚚 Check out repository
+        uses: actions/checkout@v6
+
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4
+
+      - name: 🔐 Log in to GitHub Container Registry
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Compute metadata env
+        run: |
+          echo "GH_OWNER_LC=${OWNER,,}" >>"${GITHUB_ENV}"
+          echo "SHORT_SHA=${GITHUB_SHA::7}" >>"${GITHUB_ENV}"
+          echo "BUILD_TIME=$(TZ=Asia/Shanghai date '+%Y.%m.%d %H:%M')" >>"${GITHUB_ENV}"
+        env:
+          OWNER: "${{ github.repository_owner }}"
+
+      - name: 🐳 Build linux/amd64 image for container smoke test
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          platforms: linux/amd64
+          load: true
+          tags: mkv-remux-web:ci-smoke
+          build-args: |
+            BUILD_TIME=${{ env.BUILD_TIME }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: 🐹 Set up Go for smoke test binary
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: 🛠️ Build smoke binary and sample MKV
+        run: |
+          set -euo pipefail
+          if ! command -v ffmpeg >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends ffmpeg
+          fi
+
+          mkdir -p /tmp/smoke-data/out /tmp/smoke-data/config/data ./.ci-smoke
+          cat <<'EOF' > ./.ci-smoke/main.go
+          package main
+
+          import (
+          	"context"
+          	"encoding/json"
+          	"fmt"
+          	"os"
+          	"path/filepath"
+          	"strings"
+          	"time"
+
+          	"github.com/guowanghushifu/mkv-maker/internal/media/makemkv/guiserver"
+          	"github.com/guowanghushifu/mkv-maker/internal/remux"
+          )
+
+          func fatalf(format string, args ...any) {
+          	fmt.Fprintf(os.Stderr, "FATAL: "+format+"\n", args...)
+          	os.Exit(1)
+          }
+
+          func strPtr(s string) *string { return &s }
+
+          func main() {
+          	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+          	defer cancel()
+
+          	client, err := guiserver.Open(ctx, guiserver.Config{
+          		Binary:  "/opt/makemkv/bin/makemkvcon",
+          		HomeDir: "/config",
+          		OnLog: func(line string) {
+          			fmt.Printf("[guiserver] %s\n", strings.TrimSpace(line))
+          		},
+          		OnProgress: func(cur, total int) {
+          			if total > 0 && cur == total {
+          				fmt.Printf("[progress] %d/%d\n", cur, total)
+          			}
+          		},
+          	})
+          	if err != nil {
+          		fatalf("guiserver.Open: %v", err)
+          	}
+          	defer client.Close()
+
+          	for _, kv := range []struct {
+          		name string
+          		id   uint32
+          	}{
+          		{"VastrVersion", guiserver.VastrVersion},
+          		{"VastrKeyType", guiserver.VastrKeyType},
+          		{"VastrEvalState", guiserver.VastrEvalState},
+          		{"VastrProgExpired", guiserver.VastrProgExpired},
+          		{"VastrExpertMode(before)", guiserver.VastrExpertMode},
+          	} {
+          		val, ok, err := client.AppGetString(ctx, kv.id, 0, 0)
+          		fmt.Printf("info %s: ok=%v val=%q err=%v\n", kv.name, ok, val, err)
+          	}
+
+          	if err := client.SetSettingInt(ctx, guiserver.SettingAppExpertMode, 1); err != nil {
+          		fatalf("SetSettingInt(ExpertMode): %v", err)
+          	}
+          	expAfter, ok, err := client.AppGetString(ctx, guiserver.VastrExpertMode, 0, 0)
+          	restartReq, rOk, rErr := client.AppGetString(ctx, guiserver.VastrRestartRequired, 0, 0)
+          	fmt.Printf("info VastrExpertMode(after): ok=%v val=%q err=%v\n", ok, expAfter, err)
+          	fmt.Printf("info VastrRestartRequired: ok=%v val=%q err=%v\n", rOk, restartReq, rErr)
+
+          	profiles, activeIdx, err := client.ListProfiles(ctx)
+          	if err != nil {
+          		fatalf("ListProfiles: %v", err)
+          	}
+          	fmt.Printf("profiles (active=%d): %v\n", activeIdx, profiles)
+
+          	effIdx, treeUpd, err := client.SelectProfileByName(ctx, "MKV Maker Direct")
+          	if err != nil {
+          		fatalf("SelectProfileByName(MKV Maker Direct): %v", err)
+          	}
+          	fmt.Printf("SelectProfileByName -> effectiveIdx=%d treeUpdated=%v\n", effIdx, treeUpd)
+
+          	openPath, err := guiserver.ResolveOpenFilePath("/smoke/sample.mkv")
+          	if err != nil {
+          		fatalf("ResolveOpenFilePath: %v", err)
+          	}
+          	if err := client.OpenFile(ctx, openPath, 0); err != nil {
+          		fatalf("OpenFile(%q): %v", openPath, err)
+          	}
+
+          	coll, err := guiserver.HydrateCollection(ctx, client)
+          	if err != nil {
+          		fatalf("HydrateCollection: %v", err)
+          	}
+          	fmt.Printf("hydrated titles=%d\n", len(coll.Titles))
+          	if len(coll.Titles) == 0 {
+          		fatalf("no titles returned")
+          	}
+          	t0 := coll.Titles[0]
+          	fmt.Printf("title[0] source=%q output=%q outputWritable=%v tracks=%d\n",
+          		t0.SourceFileName, t0.OutputFileName, t0.OutputFileNameWritable, len(t0.Tracks))
+          	for _, tr := range t0.Tracks {
+          		fmt.Printf("  track[%d] type=%q lang=%q writable(name=%v,lang=%v,weight=%v,mkvflags=%v)\n",
+          			tr.Index, tr.Type, tr.LangCode,
+          			tr.NameWritable, tr.LangCodeWritable, tr.OrderWeightWritable, tr.MkvFlagsWritable)
+          	}
+
+          	visAudio, visSubs := guiserver.CollectVisibleTracks(t0)
+          	fmt.Printf("visible audio=%d subtitles=%d\n", len(visAudio), len(visSubs))
+          	if len(visAudio) < 2 || len(visSubs) < 1 {
+          		fatalf("unexpected visible track counts: audio=%d subs=%d", len(visAudio), len(visSubs))
+          	}
+
+          	aIdx := visAudio[1].TrackIndex
+          	sIdx := visSubs[0].TrackIndex
+          	res, err := guiserver.ApplyExportSelection(ctx, client, coll, guiserver.ExportSpec{
+          		TitleIndex:     0,
+          		OutputFileName: "smoke-out.mkv",
+          		VideoName:      strPtr("Smoke Video"),
+          		Tracks: []guiserver.TrackExportSpec{
+          			{
+          				Handle:     visAudio[1].Handle,
+          				TrackIndex: &aIdx,
+          				Name:       strPtr("国语测试"),
+          				Language:   strPtr("zh-Hans"),
+          				Default:    false,
+          			},
+          			{
+          				Handle:     visSubs[0].Handle,
+          				TrackIndex: &sIdx,
+          				Name:       strPtr("简中测试"),
+          				Language:   strPtr("zh-Hans"),
+          				Default:    false,
+          				Forced:     false,
+          			},
+          		},
+          	})
+          	if err != nil {
+          		fatalf("ApplyExportSelection: %v", err)
+          	}
+          	resJSON, _ := json.MarshalIndent(res, "", "  ")
+          	fmt.Printf("ApplyResult:\n%s\n", string(resJSON))
+
+          	if err := client.SetOutputFolder(ctx, "/smoke/out"); err != nil {
+          		fatalf("SetOutputFolder: %v", err)
+          	}
+          	if err := client.SaveAllSelectedTitlesToMkv(ctx); err != nil {
+          		fatalf("SaveAllSelectedTitlesToMkv: %v", err)
+          	}
+          	if err := client.Close(); err != nil {
+          		fatalf("Close: %v", err)
+          	}
+
+          	entries, err := os.ReadDir("/smoke/out")
+          	if err != nil {
+          		fatalf("ReadDir(/smoke/out): %v", err)
+          	}
+          	var outMKV string
+          	for _, e := range entries {
+          		if !e.IsDir() && strings.EqualFold(filepath.Ext(e.Name()), ".mkv") {
+          			outMKV = filepath.Join("/smoke/out", e.Name())
+          			break
+          		}
+          	}
+          	if outMKV == "" {
+          		fatalf("no output mkv found in /smoke/out")
+          	}
+          	fmt.Printf("produced MKV: %s\n", outMKV)
+
+          	propSpec := remux.PropEditSpec{VideoName: res.VideoNameFallback}
+          	for _, tr := range res.Tracks {
+          		lang := ""
+          		if tr.NeedsPropEditChinese {
+          			lang = "zh-Hans"
+          		} else if tr.LangFallback != nil {
+          			lang = *tr.LangFallback
+          		}
+          		p := remux.PropEditTrackPatch{
+          			Selector: tr.Selector,
+          			Language: lang,
+          			Name:     tr.NameFallback,
+          			Default:  tr.DefaultFallback,
+          			Forced:   tr.ForcedFallback,
+          		}
+          		if p.Language != "" || p.Name != nil || p.Default != nil || p.Forced != nil {
+          			propSpec.Tracks = append(propSpec.Tracks, p)
+          		}
+          	}
+          	fmt.Printf("mkvpropedit args: %v\n", remux.BuildMKVPropEditArgs(outMKV, propSpec))
+          	if err := remux.RunMKVPropEdit(ctx, "", outMKV, propSpec, func(s string) {
+          		fmt.Printf("[mkvpropedit] %s", s)
+          	}); err != nil {
+          		fatalf("RunMKVPropEdit: %v", err)
+          	}
+          	fmt.Printf("FINAL_MKV=%s\n", outMKV)
+          }
+          EOF
+
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o /tmp/smoke-data/guiserver-smoke ./.ci-smoke
+          rm -rf ./.ci-smoke
+
+          printf '1\n00:00:00,000 --> 00:00:00,800\nHello smoke\n' > /tmp/smoke-data/sub.srt
+          ffmpeg -y \
+            -f lavfi -i testsrc=size=128x72:rate=24 \
+            -f lavfi -i sine=frequency=440:sample_rate=48000 \
+            -f lavfi -i sine=frequency=880:sample_rate=48000 \
+            -i /tmp/smoke-data/sub.srt \
+            -t 1 \
+            -map 0:v:0 -map 1:a:0 -map 2:a:0 -map 3:s:0 \
+            -c:v libx264 -preset ultrafast -c:a ac3 -c:s srt \
+            -metadata:s:a:0 language=eng \
+            -metadata:s:a:1 language=chi \
+            -metadata:s:s:0 language=chi \
+            /tmp/smoke-data/sample.mkv
+
+      - name: 🔬 Run real MakeMKV 2.1.0 guiserver smoke test inside container
+        run: |
+          set -euo pipefail
+          docker run --rm --entrypoint /bin/sh \
+            -v /tmp/smoke-data:/smoke:rw \
+            mkv-remux-web:ci-smoke -c '
+              set -eu
+              mkdir -p /config/data
+              cp /defaults/settings.conf /config/settings.conf
+              cp -f /defaults/guiserver-direct.mmcp.xml /config/data/guiserver-direct.mmcp.xml
+              cp -f /defaults/nocore.mmcp.xml /config/nocore.mmcp.xml
+              ln -sfn /config /config/.MakeMKV
+              /opt/makemkv/bin/makemkv-update-beta-key /config/settings.conf || true
+              /smoke/guiserver-smoke
+              MKV_FILE="$(find /smoke/out -maxdepth 1 -type f -name "*.mkv" | head -n 1)"
+              test -n "$MKV_FILE"
+              echo "=== mkvmerge -J $MKV_FILE ==="
+              mkvmerge -J "$MKV_FILE"
+            '
+
+      - name: 🚀 Push Docker image to GHCR
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          platforms: ${{ inputs.platforms || 'linux/amd64' }}
+          push: true
+          tags: |
+            ghcr.io/${{ env.GH_OWNER_LC }}/${{ env.IMAGE_NAME }}:dev
+            ghcr.io/${{ env.GH_OWNER_LC }}/${{ env.IMAGE_NAME }}:sha-${{ env.SHORT_SHA }}
+          build-args: |
+            BUILD_TIME=${{ env.BUILD_TIME }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
