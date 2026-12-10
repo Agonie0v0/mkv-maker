@@ -672,7 +672,7 @@ func TestMakeMKVPlaylistInspectorConfiguresHomeDirExpertModeProfilesAndOpenPaths
 		if strings.HasPrefix(strings.ToLower(rec.OpenFilePath), "file:") {
 			t.Fatalf("expected raw path without file: prefix, got %q", rec.OpenFilePath)
 		}
-		wantOrder := []string{"SetExpertMode", "SetProfile", "OpenFile", "SignalExit"}
+		wantOrder := []string{"SetExpertMode", "OpenFile", "SetProfile", "SignalExit"}
 		if !reflect.DeepEqual(rec.CallOrder, wantOrder) {
 			t.Fatalf("call order = %v, want %v", rec.CallOrder, wantOrder)
 		}

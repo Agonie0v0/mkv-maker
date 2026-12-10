@@ -137,15 +137,20 @@ jobs:
           		sourcePath = "/smoke/sample.iso"
           	}
 
+          	var onTrace func(string)
+          	if os.Getenv("SMOKE_TRACE") == "1" {
+          		onTrace = func(line string) {
+          			fmt.Printf("[trace] %s\n", line)
+          		}
+          	}
+
           	client, err := guiserver.Open(ctx, guiserver.Config{
           		Binary:  binPath,
           		HomeDir: "/config",
           		OnLog: func(line string) {
           			fmt.Printf("[guiserver] %s\n", strings.TrimSpace(line))
           		},
-          		OnTrace: func(line string) {
-          			fmt.Printf("[trace] %s\n", line)
-          		},
+          		OnTrace: onTrace,
           		OnProgress: func(cur, total int) {
           			if total > 0 && cur == total {
           				fmt.Printf("[progress] %d/%d\n", cur, total)
@@ -192,20 +197,6 @@ jobs:
           	}
           	fmt.Printf("profiles (before OpenFile, active=%d): %v\n", activeIdx, profiles)
 
-          	targetProfile := "MKV Maker Direct"
-          	for i, p := range profiles {
-          		if strings.EqualFold(strings.TrimSpace(p), targetProfile) {
-          			if i != activeIdx {
-          				effIdx, treeUpd, err := client.SetProfile(ctx, i)
-          				if err != nil {
-          					fatalf("SetProfile(%d): %v", i, err)
-          				}
-          				fmt.Printf("SetProfile (before OpenFile) -> effectiveIdx=%d treeUpdated=%v\n", effIdx, treeUpd)
-          			}
-          			break
-          		}
-          	}
-
           	openPath, err := guiserver.ResolveOpenFilePath(sourcePath)
           	if err != nil {
           		fatalf("ResolveOpenFilePath: %v", err)
@@ -213,6 +204,8 @@ jobs:
           	if err := client.OpenFile(ctx, openPath, 0); err != nil {
           		fatalf("OpenFile(%q): %v", openPath, err)
           	}
+
+          	targetProfile := "MKV Maker Direct"
 
           	profilesAfter, activeAfter, err := client.ListProfiles(ctx)
           	if err != nil {
@@ -444,7 +437,7 @@ jobs:
 
           rm -f /config/MakeMKV_log*.txt /root/.MakeMKV/MakeMKV_log*.txt /smoke/strace.log /smoke/out/*.mkv
           echo "=== strace guiserver-smoke (/smoke/sample.iso) ==="
-          SMOKE_MAKEMKV_BIN=/smoke/makemkvcon-strace /smoke/guiserver-smoke || true
+          SMOKE_TRACE=1 SMOKE_MAKEMKV_BIN=/smoke/makemkvcon-strace /smoke/guiserver-smoke || true
           if [ -f /smoke/strace.log ]; then
             echo "=== strace key events ==="
             grep -nE 'SIGSEGV|mmgplsrv|execve|sample\.iso' /smoke/strace.log | tail -n 60 || true
@@ -457,7 +450,7 @@ jobs:
 
           rm -f /config/MakeMKV_log*.txt /root/.MakeMKV/MakeMKV_log*.txt /smoke/out/*.mkv
           echo "=== VIDEO_TS.IFO comparison (/smoke/dvd/VIDEO_TS/VIDEO_TS.IFO) ==="
-          SMOKE_SOURCE_PATH=/smoke/dvd/VIDEO_TS/VIDEO_TS.IFO /smoke/guiserver-smoke || true
+          SMOKE_TRACE=1 SMOKE_SOURCE_PATH=/smoke/dvd/VIDEO_TS/VIDEO_TS.IFO /smoke/guiserver-smoke || true
           DIAG_EOF
 
           chmod +x /tmp/smoke-data/run-smoke.sh /tmp/smoke-data/diag-smoke.sh

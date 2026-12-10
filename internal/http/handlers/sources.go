@@ -572,14 +572,11 @@ func (i MakeMKVPlaylistInspector) Inspect(ctx context.Context, sourcePath, playl
 	if err := client.SetSettingInt(ctx, guiserver.SettingAppExpertMode, 1); err != nil {
 		return MakeMKVInspection{}, fmt.Errorf("enable makemkv expert mode: %w", err)
 	}
-	if err := selectInspectionProfile(ctx, client, false); err != nil {
-		return MakeMKVInspection{}, err
-	}
 
 	if err := client.OpenFile(ctx, openPath, 0); err != nil {
 		return MakeMKVInspection{}, fmt.Errorf("open makemkv source %q: %w", openPath, err)
 	}
-	if err := selectInspectionProfile(ctx, client, true); err != nil {
+	if err := selectInspectionProfile(ctx, client); err != nil {
 		return MakeMKVInspection{}, err
 	}
 
@@ -614,7 +611,7 @@ func (i MakeMKVPlaylistInspector) Inspect(ctx context.Context, sourcePath, playl
 	return inspection, nil
 }
 
-func selectInspectionProfile(ctx context.Context, client *guiserver.Client, warnIfMissing bool) error {
+func selectInspectionProfile(ctx context.Context, client *guiserver.Client) error {
 	profiles, current, err := client.ListProfiles(ctx)
 	if err != nil {
 		return fmt.Errorf("list makemkv profiles: %w", err)
@@ -630,10 +627,8 @@ func selectInspectionProfile(ctx context.Context, client *guiserver.Client, warn
 			return nil
 		}
 	}
-	if warnIfMissing {
-		log.Printf("makemkv guiserver: preferred profiles %q and %q not found (available=%v); continuing with active profile",
-			primaryMakeMKVProfileName, fallbackMakeMKVProfileName, profiles)
-	}
+	log.Printf("makemkv guiserver: preferred profiles %q and %q not found (available=%v); continuing with active profile",
+		primaryMakeMKVProfileName, fallbackMakeMKVProfileName, profiles)
 	return nil
 }
 

@@ -928,6 +928,8 @@ func (c *Client) ListProfiles(ctx context.Context) ([]string, int, error) {
 }
 
 // SetProfile switches the active profile by index via apCallSetProfile (36).
+// It must only be called after OpenFile opens a title collection (calling SetProfile
+// before any collection is open causes makemkvcon 2.1.0 to dereference NULL and SIGSEGV).
 // It reports whether the backend emitted tree-update callbacks during the switch.
 func (c *Client) SetProfile(ctx context.Context, index int) (effectiveIndex int, treeUpdated bool, err error) {
 	c.clearTreeUpdated()
