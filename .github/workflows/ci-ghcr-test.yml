@@ -376,7 +376,7 @@ jobs:
               set -eu
               mkdir -p /config/data
               cp /defaults/settings.conf /config/settings.conf
-              printf 'dvd_MinimumTitleLength = "0"\n' >> /config/settings.conf
+              printf "%s\n" "dvd_MinimumTitleLength = \"0\"" >> /config/settings.conf
               cp -f /defaults/guiserver-direct.mmcp.xml /config/data/guiserver-direct.mmcp.xml
               cp -f /defaults/nocore.mmcp.xml /config/nocore.mmcp.xml
               ln -sfn /config /config/.MakeMKV
