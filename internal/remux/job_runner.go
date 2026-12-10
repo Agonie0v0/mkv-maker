@@ -398,6 +398,11 @@ func (r *JobRunner) defaultRunMakeMKVDirect(
 		return guiserver.ApplyResult{}, fmt.Errorf("open source %q: %w", openPath, err)
 	}
 
+	selectDirectProfile(ctx, client, emitLogLine)
+	if err := ctx.Err(); err != nil {
+		return guiserver.ApplyResult{}, err
+	}
+
 	coll, err := guiserver.HydrateCollection(ctx, client)
 	if err != nil {
 		return guiserver.ApplyResult{}, fmt.Errorf("hydrate makemkv title collection: %w", err)
@@ -434,13 +439,28 @@ func (r *JobRunner) defaultRunMakeMKVDirect(
 }
 
 func selectDirectProfile(ctx context.Context, client *guiserver.Client, logWarning func(string)) {
-	if _, _, err := client.SelectProfileByName(ctx, "MKV Maker Direct"); err == nil {
+	profiles, current, err := client.ListProfiles(ctx)
+	if err != nil {
+		if logWarning != nil {
+			logWarning(fmt.Sprintf("warning: could not list MakeMKV profiles: %v; using active profile", err))
+		}
 		return
 	}
-	if _, _, err := client.SelectProfileByName(ctx, "Keep All But No Core"); err == nil {
-		return
-	} else if logWarning != nil {
-		logWarning(fmt.Sprintf("warning: could not select MakeMKV profile \"MKV Maker Direct\" or \"Keep All But No Core\": %v; using active profile", err))
+	for _, target := range []string{"MKV Maker Direct", "Keep All But No Core"} {
+		for idx, name := range profiles {
+			if strings.EqualFold(strings.TrimSpace(name), target) {
+				if idx == current {
+					return
+				}
+				if _, _, err := client.SetProfile(ctx, idx); err != nil && logWarning != nil {
+					logWarning(fmt.Sprintf("warning: could not select MakeMKV profile %q: %v; using active profile", target, err))
+				}
+				return
+			}
+		}
+	}
+	if logWarning != nil {
+		logWarning(fmt.Sprintf("warning: could not select MakeMKV profile \"MKV Maker Direct\" or \"Keep All But No Core\" (available=%v); using active profile", profiles))
 	}
 }
 

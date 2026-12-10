@@ -162,6 +162,8 @@ jobs:
           	if err := client.SetSettingInt(ctx, guiserver.SettingAppExpertMode, 1); err != nil {
           		fatalf("SetSettingInt(ExpertMode): %v", err)
           	}
+          	dataDirVal, dOk, dErr := client.GetSettingString(ctx, guiserver.SettingAppDataDir)
+          	fmt.Printf("info SettingAppDataDir: ok=%v val=%q err=%v\n", dOk, dataDirVal, dErr)
           	expAfter, ok, err := client.AppGetString(ctx, guiserver.VastrExpertMode, 0, 0)
           	restartReq, rOk, rErr := client.AppGetString(ctx, guiserver.VastrRestartRequired, 0, 0)
           	fmt.Printf("info VastrExpertMode(after): ok=%v val=%q err=%v\n", ok, expAfter, err)
@@ -169,15 +171,28 @@ jobs:
 
           	profiles, activeIdx, err := client.ListProfiles(ctx)
           	if err != nil {
-          		fatalf("ListProfiles: %v", err)
+          		fatalf("ListProfiles (before OpenFile): %v", err)
           	}
-          	fmt.Printf("profiles (active=%d): %v\n", activeIdx, profiles)
+          	fmt.Printf("profiles (before OpenFile, active=%d): %v\n", activeIdx, profiles)
 
-          	effIdx, treeUpd, err := client.SelectProfileByName(ctx, "MKV Maker Direct")
-          	if err != nil {
-          		fatalf("SelectProfileByName(MKV Maker Direct): %v", err)
+          	targetProfile := "MKV Maker Direct"
+          	selectedPre := false
+          	for i, p := range profiles {
+          		if strings.EqualFold(strings.TrimSpace(p), targetProfile) {
+          			if i != activeIdx {
+          				effIdx, treeUpd, err := client.SetProfile(ctx, i)
+          				if err != nil {
+          					fatalf("SetProfile(%d): %v", i, err)
+          				}
+          				fmt.Printf("SetProfile (before OpenFile) -> effectiveIdx=%d treeUpdated=%v\n", effIdx, treeUpd)
+          			}
+          			selectedPre = true
+          			break
+          		}
           	}
-          	fmt.Printf("SelectProfileByName -> effectiveIdx=%d treeUpdated=%v\n", effIdx, treeUpd)
+          	if !selectedPre {
+          		fatalf("profile %q not found before OpenFile (profiles=%v)", targetProfile, profiles)
+          	}
 
           	openPath, err := guiserver.ResolveOpenFilePath("/smoke/sample.mkv")
           	if err != nil {
@@ -185,6 +200,29 @@ jobs:
           	}
           	if err := client.OpenFile(ctx, openPath, 0); err != nil {
           		fatalf("OpenFile(%q): %v", openPath, err)
+          	}
+
+          	profilesAfter, activeAfter, err := client.ListProfiles(ctx)
+          	if err != nil {
+          		fatalf("ListProfiles (after OpenFile): %v", err)
+          	}
+          	fmt.Printf("profiles (after OpenFile, active=%d): %v\n", activeAfter, profilesAfter)
+          	selectedPost := false
+          	for i, p := range profilesAfter {
+          		if strings.EqualFold(strings.TrimSpace(p), targetProfile) {
+          			if i != activeAfter {
+          				effIdx, treeUpd, err := client.SetProfile(ctx, i)
+          				if err != nil {
+          					fatalf("SetProfile (after OpenFile, %d): %v", i, err)
+          				}
+          				fmt.Printf("SetProfile (after OpenFile) -> effectiveIdx=%d treeUpdated=%v\n", effIdx, treeUpd)
+          			}
+          			selectedPost = true
+          			break
+          		}
+          	}
+          	if !selectedPost {
+          		fatalf("profile %q not found after OpenFile (profiles=%v)", targetProfile, profilesAfter)
           	}
 
           	coll, err := guiserver.HydrateCollection(ctx, client)

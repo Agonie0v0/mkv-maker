@@ -576,6 +576,9 @@ func (i MakeMKVPlaylistInspector) Inspect(ctx context.Context, sourcePath, playl
 	if err := client.OpenFile(ctx, openPath, 0); err != nil {
 		return MakeMKVInspection{}, fmt.Errorf("open makemkv source %q: %w", openPath, err)
 	}
+	if err := selectInspectionProfile(ctx, client); err != nil {
+		return MakeMKVInspection{}, err
+	}
 
 	coll, err := guiserver.HydrateCollection(ctx, client)
 	if err != nil {
@@ -609,12 +612,15 @@ func (i MakeMKVPlaylistInspector) Inspect(ctx context.Context, sourcePath, playl
 }
 
 func selectInspectionProfile(ctx context.Context, client *guiserver.Client) error {
-	profiles, _, err := client.ListProfiles(ctx)
+	profiles, current, err := client.ListProfiles(ctx)
 	if err != nil {
 		return fmt.Errorf("list makemkv profiles: %w", err)
 	}
 	for _, target := range []string{primaryMakeMKVProfileName, fallbackMakeMKVProfileName} {
 		if idx := findProfileIndex(profiles, target); idx >= 0 {
+			if idx == current {
+				return nil
+			}
 			if _, _, err := client.SetProfile(ctx, idx); err != nil {
 				return fmt.Errorf("select makemkv profile %q: %w", target, err)
 			}
