@@ -88,7 +88,8 @@ type Client struct {
 	cmd       *exec.Cmd
 	stdin     io.WriteCloser
 	stdout    io.ReadCloser
-	waitDone  chan error
+	waitDone  chan struct{}
+	waitErr   error
 	stderrBuf *cappedBuffer
 
 	scratch []byte
@@ -172,16 +173,17 @@ func Open(ctx context.Context, cfg Config) (*Client, error) {
 		_, _ = io.Copy(stderrBuf, stderrPipe)
 	}()
 
-	waitDone := make(chan error, 1)
+	waitDone := make(chan struct{})
+	client := newClient(cfg, cmd, stdin, stdout, waitDone, stderrBuf, releaseDate)
 	go func() {
 		<-stderrDone
-		waitDone <- cmd.Wait()
+		client.waitErr = cmd.Wait()
+		close(waitDone)
 	}()
 
-	client := newClient(cfg, cmd, stdin, stdout, waitDone, stderrBuf, releaseDate)
 	if err := client.initSession(ctx); err != nil {
 		_ = client.forceClose()
-		return nil, client.decorateStartupError(err)
+		return nil, client.decorateRuntimeError(err)
 	}
 	return client, nil
 }
@@ -233,7 +235,7 @@ func newClient(
 	cmd *exec.Cmd,
 	stdin io.WriteCloser,
 	stdout io.ReadCloser,
-	waitDone chan error,
+	waitDone chan struct{},
 	stderrBuf *cappedBuffer,
 	releaseDate func(),
 ) *Client {
@@ -384,15 +386,33 @@ func (c *Client) loadInterfaceLanguage(ctx context.Context) error {
 	return nil
 }
 
-func (c *Client) decorateStartupError(err error) error {
-	if c.stderrBuf == nil {
+func (c *Client) decorateRuntimeError(err error) error {
+	if err == nil {
+		return nil
+	}
+	var details []string
+	if c.waitDone != nil {
+		timer := time.NewTimer(250 * time.Millisecond)
+		select {
+		case <-c.waitDone:
+			timer.Stop()
+			if c.waitErr != nil {
+				details = append(details, fmt.Sprintf("exit=%v", c.waitErr))
+			} else {
+				details = append(details, "exit=0")
+			}
+		case <-timer.C:
+		}
+	}
+	if c.stderrBuf != nil {
+		if stderrText := strings.TrimSpace(c.stderrBuf.String()); stderrText != "" {
+			details = append(details, "stderr="+stderrText)
+		}
+	}
+	if len(details) == 0 {
 		return err
 	}
-	stderrText := strings.TrimSpace(c.stderrBuf.String())
-	if stderrText == "" {
-		return err
-	}
-	return fmt.Errorf("%w (stderr: %s)", err, stderrText)
+	return fmt.Errorf("%w (%s)", err, strings.Join(details, ", "))
 }
 
 // ExecCmd executes one strict half-duplex RPC transaction, dispatching any apBack* callbacks
@@ -419,13 +439,13 @@ func (c *Client) ExecCmd(ctx context.Context, cmd uint8, args []uint32, data []b
 		}
 		if err := SendCmd(c.stdin, outCmd, outArgs, outData); err != nil {
 			c.markShutdown()
-			return nil, nil, err
+			return nil, nil, c.decorateRuntimeError(err)
 		}
 
 		inCmd, inArgs, inData, err := c.recvCmdContext(ctx)
 		if err != nil {
 			c.markShutdown()
-			return nil, nil, err
+			return nil, nil, c.decorateRuntimeError(err)
 		}
 
 		switch inCmd {
@@ -1131,10 +1151,10 @@ func (c *Client) closeInternal(graceful bool) error {
 	if c.cmd != nil && c.waitDone != nil {
 		timer := time.NewTimer(2 * time.Second)
 		select {
-		case waitErr := <-c.waitDone:
+		case <-c.waitDone:
 			timer.Stop()
-			if firstErr == nil && waitErr != nil && !graceful {
-				firstErr = waitErr
+			if firstErr == nil && c.waitErr != nil && !graceful {
+				firstErr = c.waitErr
 			}
 		case <-timer.C:
 			if c.cmd.Process != nil {

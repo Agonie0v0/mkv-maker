@@ -162,6 +162,12 @@ jobs:
           	if err := client.SetSettingInt(ctx, guiserver.SettingAppExpertMode, 1); err != nil {
           		fatalf("SetSettingInt(ExpertMode): %v", err)
           	}
+          	if err := client.SetSettingInt(ctx, guiserver.SettingDvdMinimumTitleLength, 0); err != nil {
+          		fatalf("SetSettingInt(MinimumTitleLength): %v", err)
+          	}
+          	if err := client.SetSettingInt(ctx, guiserver.SettingAppShowDebug, 1); err != nil {
+          		fatalf("SetSettingInt(ShowDebug): %v", err)
+          	}
           	dataDirVal, dOk, dErr := client.GetSettingString(ctx, guiserver.SettingAppDataDir)
           	fmt.Printf("info SettingAppDataDir: ok=%v val=%q err=%v\n", dOk, dataDirVal, dErr)
           	expAfter, ok, err := client.AppGetString(ctx, guiserver.VastrExpertMode, 0, 0)
@@ -337,7 +343,7 @@ jobs:
             -f lavfi -i sine=frequency=440:sample_rate=48000 \
             -f lavfi -i sine=frequency=880:sample_rate=48000 \
             -i /tmp/smoke-data/sub.srt \
-            -t 1 \
+            -t 3 \
             -map 0:v:0 -map 1:a:0 -map 2:a:0 -map 3:s:0 \
             -c:v libx264 -preset ultrafast -c:a ac3 -c:s srt \
             -metadata:s:a:0 language=eng \
@@ -359,7 +365,20 @@ jobs:
               ln -sfn /config /config/.MakeMKV
               /opt/makemkv/bin/makemkv-update-beta-key /config/settings.conf || true
               ls -la /usr/share/MakeMKV /config/data
-              /smoke/guiserver-smoke
+              echo "=== CLI baseline check ==="
+              HOME=/config /opt/makemkv/bin/makemkvcon --debug=/smoke/cli-debug.log info file:/smoke/sample.mkv --robot || echo "CLI_EXIT=$?"
+              if [ -f /smoke/cli-debug.log ]; then
+                echo "=== cli-debug.log ==="
+                tail -n 60 /smoke/cli-debug.log
+              fi
+              echo "=== guiserver smoke ==="
+              if ! /smoke/guiserver-smoke; then
+                echo "=== MakeMKV logs after failure ==="
+                for f in /config/MakeMKV_log*.txt /root/.MakeMKV/MakeMKV_log*.txt /smoke/MakeMKV_log*.txt; do
+                  [ -f "$f" ] && { echo "--- $f ---"; tail -n 80 "$f"; }
+                done
+                exit 1
+              fi
               MKV_FILE="$(find /smoke/out -maxdepth 1 -type f -name "*.mkv" | head -n 1)"
               test -n "$MKV_FILE"
               echo "=== mkvmerge -J $MKV_FILE ==="
