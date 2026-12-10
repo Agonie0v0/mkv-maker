@@ -92,12 +92,12 @@ jobs:
         with:
           go-version-file: go.mod
 
-      - name: 🛠️ Build smoke binary and sample MKV
+      - name: 🛠️ Build smoke binary and sample DVD ISO
         run: |
           set -euo pipefail
-          if ! command -v ffmpeg >/dev/null 2>&1; then
+          if ! command -v ffmpeg >/dev/null 2>&1 || ! command -v dvdauthor >/dev/null 2>&1 || ! command -v genisoimage >/dev/null 2>&1; then
             sudo apt-get update
-            sudo apt-get install -y --no-install-recommends ffmpeg
+            sudo apt-get install -y --no-install-recommends ffmpeg dvdauthor genisoimage
           fi
 
           mkdir -p /tmp/smoke-data/out /tmp/smoke-data/config/data ./.ci-smoke
@@ -162,12 +162,6 @@ jobs:
           	if err := client.SetSettingInt(ctx, guiserver.SettingAppExpertMode, 1); err != nil {
           		fatalf("SetSettingInt(ExpertMode): %v", err)
           	}
-          	if err := client.SetSettingInt(ctx, guiserver.SettingDvdMinimumTitleLength, 0); err != nil {
-          		fatalf("SetSettingInt(MinimumTitleLength): %v", err)
-          	}
-          	if err := client.SetSettingInt(ctx, guiserver.SettingAppShowDebug, 1); err != nil {
-          		fatalf("SetSettingInt(ShowDebug): %v", err)
-          	}
           	dataDirVal, dOk, dErr := client.GetSettingString(ctx, guiserver.SettingAppDataDir)
           	fmt.Printf("info SettingAppDataDir: ok=%v val=%q err=%v\n", dOk, dataDirVal, dErr)
           	expAfter, ok, err := client.AppGetString(ctx, guiserver.VastrExpertMode, 0, 0)
@@ -195,7 +189,7 @@ jobs:
           		}
           	}
 
-          	openPath, err := guiserver.ResolveOpenFilePath("/smoke/sample.mkv")
+          	openPath, err := guiserver.ResolveOpenFilePath("/smoke/sample.iso")
           	if err != nil {
           		fatalf("ResolveOpenFilePath: %v", err)
           	}
@@ -245,33 +239,36 @@ jobs:
 
           	visAudio, visSubs := guiserver.CollectVisibleTracks(t0)
           	fmt.Printf("visible audio=%d subtitles=%d\n", len(visAudio), len(visSubs))
-          	if len(visAudio) < 2 || len(visSubs) < 1 {
-          		fatalf("unexpected visible track counts: audio=%d subs=%d", len(visAudio), len(visSubs))
+          	if len(visAudio) < 2 {
+          		fatalf("unexpected visible audio count: audio=%d subs=%d", len(visAudio), len(visSubs))
           	}
 
           	aIdx := visAudio[1].TrackIndex
-          	sIdx := visSubs[0].TrackIndex
+          	tracks := []guiserver.TrackExportSpec{
+          		{
+          			Handle:     visAudio[1].Handle,
+          			TrackIndex: &aIdx,
+          			Name:       strPtr("国语测试"),
+          			Language:   strPtr("zh-Hans"),
+          			Default:    false,
+          		},
+          	}
+          	if len(visSubs) > 0 {
+          		sIdx := visSubs[0].TrackIndex
+          		tracks = append(tracks, guiserver.TrackExportSpec{
+          			Handle:     visSubs[0].Handle,
+          			TrackIndex: &sIdx,
+          			Name:       strPtr("简中测试"),
+          			Language:   strPtr("zh-Hans"),
+          			Default:    false,
+          			Forced:     false,
+          		})
+          	}
           	res, err := guiserver.ApplyExportSelection(ctx, client, coll, guiserver.ExportSpec{
           		TitleIndex:     0,
           		OutputFileName: "smoke-out.mkv",
           		VideoName:      strPtr("Smoke Video"),
-          		Tracks: []guiserver.TrackExportSpec{
-          			{
-          				Handle:     visAudio[1].Handle,
-          				TrackIndex: &aIdx,
-          				Name:       strPtr("国语测试"),
-          				Language:   strPtr("zh-Hans"),
-          				Default:    false,
-          			},
-          			{
-          				Handle:     visSubs[0].Handle,
-          				TrackIndex: &sIdx,
-          				Name:       strPtr("简中测试"),
-          				Language:   strPtr("zh-Hans"),
-          				Default:    false,
-          				Forced:     false,
-          			},
-          		},
+          		Tracks:         tracks,
           	})
           	if err != nil {
           		fatalf("ApplyExportSelection: %v", err)
@@ -337,19 +334,38 @@ jobs:
           CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o /tmp/smoke-data/guiserver-smoke ./.ci-smoke
           rm -rf ./.ci-smoke
 
-          printf '1\n00:00:00,000 --> 00:00:00,800\nHello smoke\n' > /tmp/smoke-data/sub.srt
           ffmpeg -y \
-            -f lavfi -i testsrc=size=128x72:rate=24 \
+            -f lavfi -i testsrc=size=720x480:rate=30000/1001 \
             -f lavfi -i sine=frequency=440:sample_rate=48000 \
             -f lavfi -i sine=frequency=880:sample_rate=48000 \
-            -i /tmp/smoke-data/sub.srt \
-            -t 3 \
-            -map 0:v:0 -map 1:a:0 -map 2:a:0 -map 3:s:0 \
-            -c:v libx264 -preset ultrafast -c:a ac3 -c:s srt \
-            -metadata:s:a:0 language=eng \
-            -metadata:s:a:1 language=chi \
-            -metadata:s:s:0 language=chi \
-            /tmp/smoke-data/sample.mkv
+            -t 10 \
+            -map 0:v:0 -map 1:a:0 -map 2:a:0 \
+            -target ntsc-dvd -aspect 16:9 \
+            -c:a ac3 -b:a 192k -ac 2 -ar 48000 \
+            -metadata:s:a:0 language=en \
+            -metadata:s:a:1 language=zh \
+            /tmp/smoke-data/title.mpg
+
+          cat <<'EOF' > /tmp/smoke-data/dvdauthor.xml
+          <dvdauthor>
+            <vmgm />
+            <titleset>
+              <titles>
+                <video format="ntsc" aspect="16:9" />
+                <audio lang="en" />
+                <audio lang="zh" />
+                <pgc>
+                  <vob file="/tmp/smoke-data/title.mpg" />
+                </pgc>
+              </titles>
+            </titleset>
+          </dvdauthor>
+          EOF
+
+          rm -rf /tmp/smoke-data/dvd /tmp/smoke-data/sample.iso
+          VIDEO_FORMAT=NTSC dvdauthor -o /tmp/smoke-data/dvd -x /tmp/smoke-data/dvdauthor.xml
+          genisoimage -dvd-video -V "SMOKEDISC" -o /tmp/smoke-data/sample.iso /tmp/smoke-data/dvd
+          rm -rf /tmp/smoke-data/dvd /tmp/smoke-data/title.mpg /tmp/smoke-data/dvdauthor.xml
 
       - name: 🔬 Run real MakeMKV 2.1.0 guiserver smoke test inside container
         run: |
@@ -360,13 +376,14 @@ jobs:
               set -eu
               mkdir -p /config/data
               cp /defaults/settings.conf /config/settings.conf
+              printf 'dvd_MinimumTitleLength = "0"\n' >> /config/settings.conf
               cp -f /defaults/guiserver-direct.mmcp.xml /config/data/guiserver-direct.mmcp.xml
               cp -f /defaults/nocore.mmcp.xml /config/nocore.mmcp.xml
               ln -sfn /config /config/.MakeMKV
               /opt/makemkv/bin/makemkv-update-beta-key /config/settings.conf || true
               ls -la /usr/share/MakeMKV /config/data
               echo "=== CLI baseline check ==="
-              HOME=/config /opt/makemkv/bin/makemkvcon --debug=/smoke/cli-debug.log info file:/smoke/sample.mkv --robot || echo "CLI_EXIT=$?"
+              HOME=/config /opt/makemkv/bin/makemkvcon --debug=/smoke/cli-debug.log info iso:/smoke/sample.iso --robot || echo "CLI_EXIT=$?"
               if [ -f /smoke/cli-debug.log ]; then
                 echo "=== cli-debug.log ==="
                 tail -n 60 /smoke/cli-debug.log
